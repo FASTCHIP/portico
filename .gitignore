@@ -1,0 +1,11 @@
+node_modules/
+dist/
+dist-electron/
+artifacts/
+native/rdp/*-x64/
+.env*
+*.pem
+*.key
+*.pfx
+*.log
+__pycache__/
