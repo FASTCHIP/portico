@@ -27,7 +27,20 @@ export function registerProfiles(
   handle('accounts:create',(_e,n,u,p)=>profiles.run(()=>profiles.newAccount(n,u,p)));
   handle('accounts:remove',(_e,id)=>profiles.run(()=>profiles.removeAccount(id)));
   handle("profiles:save", (_e,v)=>profiles.run(async()=>{
-    if(v?.accountPick){const account=profiles.accountList().find(a=>a.id===v.accountPick);if(!account||!['ssh','rdp'].includes(v.protocol))throw Error('Недоступная учётная запись');const q=await dialog.showMessageBox(owner(),{type:'question',buttons:['Отмена','Использовать'],defaultId:0,cancelId:0,message:'Использовать сохранённую учётную запись?',detail:JSON.stringify(account.name)+' → '+JSON.stringify([account.username,v.cfg?.host,v.cfg?.port,v.cfg?.jump?.host??null])});if(q.response!==1)throw Error('Выбор учётной записи отменён');}return profiles.save(v)}));
+    if (v?.accountPick) {
+      const account=profiles.accountList().find(a=>a.id===v.accountPick);
+      if (!account || !['ssh','rdp'].includes(v.protocol)) throw Error('Недоступная учётная запись');
+      // Show text, not a JSON tuple; escape untrusted C0/Bidi controls rather than letting them reorder the destination.
+      const shown=(val:unknown)=>String(val??'').replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0'));
+      const endpoint=(c:any)=>`${shown(c?.host)}:${shown(c?.port)}`;
+      const lines=[`Запись: ${shown(account.name)}`,`Логин: ${shown(account.username)}`,`Сервер ${v.protocol.toUpperCase()}: ${endpoint(v.cfg)}`];
+      if(v.cfg?.jump?.host) lines.push(`Через SSH: ${shown(v.cfg.jump.username)} @ ${endpoint(v.cfg.jump)}`);
+      const q=await dialog.showMessageBox(owner(),{type:'question',title:'Подтверждение учётной записи',buttons:['Отмена','Использовать'],defaultId:0,cancelId:0,
+        message:'Использовать сохранённую учётную запись?',detail:lines.join('\n')});
+      if(q.response!==1) throw Error('Выбор учётной записи отменён');
+    }
+    return profiles.save(v);
+  }));
   handle("profiles:tree", (_e, op, a, b) => profiles.run(() => profiles.tree(op, a, b)));
   handle("macro:save", (_e, name, data) => profiles.run(() => profiles.saveMacro(name, data)));
   handle("macro:delete", (_e, id) => profiles.run(() => profiles.removeMacro(id)));
@@ -111,27 +124,16 @@ export function registerProfiles(
       ),
     );
   });
-  handle("profiles:export", async (_e, requested) => {
-    const secrets = requested === true;
+  handle("profiles:export", async (_e, ...args) => {
+    // Reject legacy or malformed requests before selecting or writing a file.
+    if (args.length) throw Error("Экспорт секретов не поддерживается");
     const w = owner();
     const r = await dialog.showSaveDialog(w, {
       defaultPath: "sessions.json",
       filters: [{ name: "JSON", extensions: ["json"] }],
     });
     if (r.canceled || !r.filePath) return { canceled: true };
-    if (secrets) {
-      const choice = await dialog.showMessageBox(w, {
-        type: "warning",
-        title: "Export readable credentials",
-        message: "Write passwords and key passphrases in plaintext?",
-        detail: r.filePath,
-        buttons: ["Cancel", "Export passwords"],
-        defaultId: 0,
-        cancelId: 0,
-      });
-      if (choice.response !== 1) return { canceled: true };
-    }
-    const data = await profiles.run(() => profiles.exportData(secrets));
+    const data = await profiles.run(() => profiles.exportData());
     const temp = path.join(path.dirname(r.filePath), ".portico-" + randomUUID() + ".tmp");
     try {
       await fs.writeFile(temp, JSON.stringify(data, null, 2), { mode: 0o600, flag: "wx" });

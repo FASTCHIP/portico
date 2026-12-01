@@ -25,8 +25,21 @@ function bridge(a, b) {
   a.pipe(b);
   b.pipe(a);
 }
-function fileService(s, files) {
-  const handles = new Map();
+function fileService(s, files, gate, telemetry) {
+  // ssh2's server announces v3 without extensions. Add the standard VERSION advertisement
+  // on this test channel only. The production client and its extension checks are unchanged.
+  if (gate.advertiseRename !== false) {
+    const wire = s._protocol, proxy = Object.create(wire);
+    const str = value => { const b=Buffer.from(value), n=Buffer.alloc(4); n.writeUInt32BE(b.length); return Buffer.concat([n,b]); };
+    proxy.channelData = (id,data) => {
+      if (id === s.outgoing.id && data.length === 9 && data[4] === 2 && data.readUInt32BE(5) === 3) {
+        data=Buffer.concat([data,str('posix-rename@openssh.com'),str('1')]); data.writeUInt32BE(data.length-4);
+      }
+      return wire.channelData(id,data);
+    };
+    s._protocol = proxy;
+  }
+  const handles = new Map(), custom = new Map();
   let seq = 0;
   const attrs = (p) => ({
     size: files.get(p)?.length || 0,
@@ -35,6 +48,7 @@ function fileService(s, files) {
     gid: 1,
     atime: 1720000000,
     mtime: 1720000000,
+    ...custom.get(p),
   });
   const entry = (p) => ({ filename: p.split("/").pop(), longname: p.split("/").pop(), attrs: attrs(p) });
   const temp = (p) => /^\/(?:docs\/)?\.portico-[0-9a-f-]{36}\.part$/.test(p);
@@ -56,8 +70,17 @@ function fileService(s, files) {
       if (!["/welcome.txt", "/upload.txt"].includes(n) && !temp(n)) return s.status(i, C.NO_SUCH_FILE);
       if (flags & 32 && files.has(n)) return s.status(i, C.FAILURE);
       if (!files.has(n) && !(flags & 8)) return s.status(i, C.NO_SUCH_FILE);
+      if ((flags & 8) && temp(n) && gate.editFault==='denyOwner') custom.set(n,{uid:99,gid:99});
       if (flags & 16 || !files.has(n)) files.set(n, Buffer.alloc(0));
       open(i, n);
+    })
+    .on('EXTENDED',(i, name, data) => {
+      if (name !== 'posix-rename@openssh.com' || gate.editFault==='rejectRename') return s.status(i,C.OP_UNSUPPORTED);
+      let offset=0; const field=()=>{ if(offset+4>data.length)throw Error();const n=data.readUInt32BE(offset);offset+=4;if(n>data.length-offset)throw Error();const v=data.toString('utf8',offset,offset+n);offset+=n;return v; };
+      let a,b;try{a=field();b=field()}catch{return s.status(i,C.BAD_MESSAGE)}
+      if(offset!==data.length || !temp(a) || b!=='/welcome.txt' || !files.has(a) || !files.has(b))return s.status(i,C.FAILURE);
+      const m=attrs(a);files.set(b,files.get(a));files.delete(a);custom.delete(a);custom.set(b,{mode:m.mode,uid:m.uid,gid:m.gid});
+      gate.lastEditMode=m.mode;telemetry.editCommits++;return s.status(i,gate.editFault==='lostAck'?C.FAILURE:C.OK);
     })
     .on("RENAME", (i, a, b) => {
       if (!temp(a) || !files.has(a) || !["/upload.txt","/docs/upload.txt"].includes(b) || files.has(b)) return s.status(i, C.FAILURE);
@@ -67,7 +90,7 @@ function fileService(s, files) {
     })
     .on("REMOVE", (i, p) => {
       if (!temp(p) && p!=="/welcome.txt") return s.status(i, C.FAILURE);
-      files.delete(p);
+      files.delete(p); custom.delete(p);
       s.status(i, C.OK);
     })
     .on("READ", (i, h, off, len) => {
@@ -79,7 +102,10 @@ function fileService(s, files) {
     })
     .on("WRITE", (i, h, off, b) => {
       const a = handles.get(h.toString());
-      if (!a || (!temp(a.p) && a.p!=="/welcome.txt") || off + b.length > 32768) return s.status(i, C.FAILURE);
+      if (!a || (!temp(a.p) && a.p!=="/welcome.txt")) return s.status(i, C.FAILURE);
+      if (gate.editFault==='dropChannel' && off >= 32768) { s.end(); return; }
+      if (off + b.length > 32768) return s.status(i, C.FAILURE);
+      if (a.p==='/welcome.txt') telemetry.originalWrites++; else telemetry.editBytesAccepted+=b.length;
       const old = files.get(a.p);
       const next = Buffer.alloc(Math.max(old.length, off + b.length));
       old.copy(next);
@@ -87,7 +113,15 @@ function fileService(s, files) {
       files.set(a.p, next);
       s.status(i, C.OK);
     })
-    .on("FSETSTAT",(i,h,a)=>{const file=handles.get(h.toString())?.p;if(file!=='/welcome.txt'||a.size===undefined)return s.status(i,C.FAILURE);files.set(file,files.get(file).subarray(0,a.size));s.status(i,C.OK)})
+    .on('FSETSTAT',(i,h,changes)=>{
+      const f=handles.get(h.toString())?.p;
+      if (!f || !temp(f)) return s.status(i,C.FAILURE);
+      if (gate.editFault==='denyOwner' && changes.uid!==undefined) return s.status(i,C.PERMISSION_DENIED);
+      const v={...custom.get(f)};
+      if (changes.mode!==undefined && gate.editFault!=='ignoreMode')v.mode=0o100000|(changes.mode&0o7777);
+      if (changes.uid!==undefined) {v.uid=changes.uid;v.gid=changes.gid;}
+      custom.set(f,v);s.status(i,C.OK);
+    })
     .on("FSTAT", (i, h) => {
       const a = handles.get(h.toString());
       if (a) s.attrs(i, attrs(a.p));
@@ -96,6 +130,8 @@ function fileService(s, files) {
     .on("STAT", (i, p) => (files.has(p) || p === "/" || p === "/docs" ? s.attrs(i, attrs(p)) : s.status(i, C.NO_SUCH_FILE)))
     .on("LSTAT", (i, p) => (files.has(p) || p === "/" || p === "/docs" ? s.attrs(i, attrs(p)) : s.status(i, C.NO_SUCH_FILE)))
     .on("CLOSE", (i, h) => {
+      const closed=handles.get(h.toString())?.p;
+      if (closed && temp(closed) && gate.editFault==='lateConflict') files.set('/welcome.txt',Buffer.from('other writer'));
       handles.delete(h.toString());
       s.status(i, C.OK);
     })
@@ -111,7 +147,7 @@ async function start() {
   const files = new Map([["/welcome.txt", Buffer.from("Portico QA / привет / 测试\n", "utf8")]]);
   const servers = [],
     clients = new Set();
-  const telemetry = { methods: [], shells: { target: 0, jump: 0 }, queries: [], remoteRequests: [] };
+  const telemetry = { editBytesAccepted:0, editCommits:0, originalWrites:0, methods: [], shells: { target: 0, jump: 0 }, queries: [], remoteRequests: [] };
   const echo = net.createServer((s) => {
     s.on("error", () => {});
     s.on("data", (d) => s.write(d));
@@ -163,7 +199,7 @@ async function start() {
             }
           });
         });
-        se.on("sftp", (ok) => fileService(ok(), files));
+        se.on("sftp", (ok) => fileService(ok(), files, gate, telemetry));
       });
       c.on("tcpip", (accept, reject, info) => {
         const port = Number(info.destPort);

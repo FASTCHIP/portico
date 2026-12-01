@@ -30,8 +30,16 @@ const cspPlugin = {
   },
 };
 
+// Normalize the first-party HTML before Vite moves the module tag. On a CRLF checkout
+// its removal otherwise leaves a stray CR. Keep CSP injection in the original build phase.
+const canonicalHtml = {
+  name: 'portico-canonical-html',
+  apply: 'build' as const,
+  transformIndexHtml: { order: 'pre' as const, handler: (html: string) => html.replace(/\r\n/g, '\n') },
+};
+
 export default defineConfig({
-  plugins: [react(), cspPlugin, notices()],
+  plugins: [react(), canonicalHtml, cspPlugin, notices()],
   base: "./",
   server: { port: 5199, strictPort: true },
   build: { outDir: "dist", target: "es2022" },

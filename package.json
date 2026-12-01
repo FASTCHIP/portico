@@ -11,7 +11,8 @@
     "start": "npm run build && electron .",
     "typecheck": "tsc --noEmit",
     "test:security": "npm run build && node scripts/security-qa/run.cjs",
-    "test:agent": "npm run build && node --test scripts/agent/policy.test.cjs && electron scripts/agent/end-to-end.cjs",
+    "test:agent": "npm run build && node --test scripts/agent/policy.test.cjs && node scripts/security-qa/launch.cjs agent-loopback",
+    "test:qa-isolation": "node --test scripts/security-qa/isolation.test.cjs scripts/security-qa/report-check.test.cjs && node scripts/security-qa/launch.cjs isolation-probe",
     "test:upgrade": "node scripts/security-qa/run-upgrade.cjs",
     "test:tree": "node --test scripts/tree-model.test.cjs",
     "test:tree-ui": "npm run build && node scripts/tree-ui.test.cjs"
@@ -55,5 +56,5 @@
   "productName": "Portico",
   "author": "fastchip",
   "license": "MIT",
-  "buildRelease": "12.ru.preview"
+  "buildRelease": "19.ru.preview"
 }

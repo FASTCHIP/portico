@@ -245,7 +245,7 @@ app.whenReady().then(async () => {
     const prior = ids.size;
     await click('button[title="Start a new session"]');
     await run(
-      `(()=>{const fill=(sel,value)=>{const e=document.querySelector(sel);Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e,value);e.dispatchEvent(new Event('input',{bubbles:true}));};fill('input[placeholder="hostname or IP"]','127.0.0.1');fill('.form-grid input:not([type]):not([placeholder])','demo');})()`,
+      `(()=>{const fill=(sel,value)=>{const e=document.querySelector(sel);Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e,value);e.dispatchEvent(new Event('input',{bubbles:true}));};fill('input[placeholder="hostname or IP"]','127.0.0.1');fill('#connection-user','demo');})()`,
     );
     await byText(".modal-buttons button", "Save & Connect");
     await until(() => run(`!!document.querySelector('.modal [role="alert"]')`), "visible save failure");

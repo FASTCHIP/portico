@@ -1,13 +1,13 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const os = require('node:os');
+const {createIsolation,electronLaunch} = require('./security-qa/isolation.cjs');
+const {freshRun} = require('./security-qa/report-check.cjs');
 const net = require('node:net');
 const { spawn } = require('node:child_process');
 const assert = require('node:assert/strict');
 const ROOT = path.resolve(__dirname, '..');
-const OUT = process.env.PORTICO_QA_OUTPUT || path.join(ROOT, 'artifacts', 'connection-tree'); fs.mkdirSync(OUT, { recursive: true });
-const scratch = path.join(os.homedir(), 'AppData/Local/hermes/cache/scratch'); fs.mkdirSync(scratch, { recursive: true });
-const profile = fs.mkdtempSync(path.join(scratch, 'portico-tree-'));
+const OUT = freshRun(process.env.PORTICO_QA_OUTPUT || path.join(ROOT, 'artifacts', 'connection-tree'));
+const box=createIsolation(); const profile=box.profile; console.log('QA_RESULTS',OUT);
 const results = []; let child, ws, output = '', pending = new Map(), nextId = 0, exceptions = [], dragData = null;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const countConnections = () => (output.match(/TREE_TRANSPORT_INTERCEPTED/g) || []).length;
@@ -62,10 +62,8 @@ const screenshot = async name => { await send('Page.bringToFront'); await sleep(
 const reload = async () => { await send('Page.reload'); await sleep(500); await until(() => exists('.connections-tree'), 'Tree after reload'); };
 const start = async () => {
   const server = net.createServer(); await new Promise(r => server.listen(0, '127.0.0.1', r)); const port = server.address().port; await new Promise(r => server.close(r));
-  const env = { ...process.env, PORTICO_USER_DATA: profile, PORTICO_TREE_UI_TEST: '1', PORTICO_DEBUG: '1' };
-  for (const k of Object.keys(env)) if (k.startsWith('PORTICO_') && !['PORTICO_USER_DATA', 'PORTICO_TREE_UI_TEST', 'PORTICO_DEBUG'].includes(k)) delete env[k];
-  delete env.ELECTRON_RUN_AS_NODE;delete env.VITE_DEV_SERVER_URL;for(const k of Object.keys(env))if(k.startsWith('MOBADECK_'))delete env[k];
-  child = spawn(require('electron'), [path.join(__dirname, 'tree-ui-host.cjs'), `--remote-debugging-port=${port}`, '--remote-debugging-address=127.0.0.1'], { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] });
+  const {env,args}=electronLaunch(box,path.join(__dirname,'tree-ui-host.cjs'),[`--remote-debugging-port=${port}`,'--remote-debugging-address=127.0.0.1'],{output:OUT});
+  child = spawn(require('electron'),args,{cwd:ROOT,env,stdio:['ignore','pipe','pipe']});
   child.stdout.on('data', d => { output += d; }); child.stderr.on('data', d => { output += d; });
   const target = await until(async () => { const list = await (await fetch(`http://127.0.0.1:${port}/json`)).json(); return list.find(t => t.type === 'page' && t.url.includes('/dist/index.html')); }, 'Electron target');
   ws = new WebSocket(target.webSocketDebuggerUrl);

@@ -10,11 +10,11 @@ const { app, BrowserWindow, dialog } = require("electron"),
   assert = require("node:assert/strict");
 const { picture, badPair, rotate } = require("./qa-helpers.cjs");
 const { base, profile, output } = require("../security-qa/env.cjs"),
-  guestDir = process.argv[2] && path.resolve(process.argv[2]),
+  guestDir = process.argv.includes('--qa-disposable-guest') && path.resolve(process.argv[process.argv.indexOf('--qa-disposable-guest')+1]),
   sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
   q = JSON.stringify;
 if (guestDir) {
-  const root = path.join(os.homedir(), "AppData/Local/hermes/cache/scratch");
+  const root = fs.realpathSync.native(process.env.PORTICO_QA_PARENT);
   assert.equal(path.dirname(guestDir), root);
   assert(/^portico-agent-[a-z0-9_]+$/.test(path.basename(guestDir)));
   assert(fs.existsSync(path.join(guestDir, "qa-overlay.qcow2")));
@@ -50,7 +50,6 @@ async function until(fn, n = 9000) {
   throw Error("QA wait exceeded");
 }
 dialog.showMessageBox = async (_w, o) => {
-  if (o.title==='Export readable credentials' && o.defaultId===0 && o.cancelId===0) return {response:1};
   const ok = o.title === "Portico Agent access" && o.defaultId === 0 && o.cancelId === 0;
   badDialog ||= !ok;
   if (!ok) return { response: 0 };
@@ -188,7 +187,7 @@ app.whenReady().then(async () => {
       cfg: { host: f.host, port: f.port, username: f.user, password: f.password, auth: "password" },
     };
     await until(() => act('!!document.querySelector(".connections-tree")'));
-    if (!guestDir) {await click('#agent-access');await until(()=>act('!!document.querySelector("#agent-profile")'));await picture(w,output);await click('[aria-label="Close agent access"]');}
+    if (!guestDir) {await click('#agent-access');await until(()=>act('!!document.querySelector("#agent-profile")'));await picture(w,output);await click('.agent-panel header button');}
     await api("profiles.save", draft);
     await api("profiles.save", { ...draft, id: "unguarded-other", name: "never share" });
     w.reload();
@@ -207,7 +206,7 @@ app.whenReady().then(async () => {
     );
     share = false;
     await click("#agent-share");
-    await until(() => act(`document.querySelector('[role=status]')?.textContent.includes('denied')`));
+    await until(() => act(`/denied|отклон|отказ|запрещ|недоступ/i.test(document.querySelector('.agent-panel [role=status]')?.textContent ?? '')`));
     ck("Human denial of initial sharing creates no grant", !(await admin()).active);
     share = true;
     await click("#agent-share");
@@ -320,7 +319,12 @@ app.whenReady().then(async () => {
         !fs.readFileSync(path.join(profile, "profiles-v1.json"), "utf8").includes(separate) &&
           !transcript.join("").includes(separate),
       );
-      const ex=await api('profiles.export',true);try{const exported=JSON.stringify(JSON.parse(fs.readFileSync(qaExportFile,'utf8')));ck('Separate secret is absent even from explicit human plaintext export and public snapshot',ex.ok&&exported.includes(f.password)&&!exported.includes(separate)&&!JSON.stringify(await api('profiles.list')).includes(separate));}finally{fs.rmSync(qaExportFile,{force:true});}
+      const ex = await api('profiles.export');
+      try {
+        const exported = fs.readFileSync(qaExportFile,'utf8'), publicView = JSON.stringify(await api('profiles.list'));
+        ck('SSH and separate sudo credentials absent from export and public snapshot', ex.ok &&
+          [exported,publicView].every(s=>!s.includes(f.password) && !s.includes(separate)));
+      } finally { fs.rmSync(qaExportFile,{force:true}); }
       await s.close();
       await until(async () => !(await admin()).active);
     }

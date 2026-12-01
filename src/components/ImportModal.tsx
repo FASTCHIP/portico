@@ -6,8 +6,7 @@ export default function ImportModal() {
   const [rows, setRows] = useState<SavedSession[]>([]),
     [picked, setPicked] = useState<Set<number>>(new Set()),
     [token, setToken] = useState("");
-  const [secret, setSecret] = useState(false),
-    [busy, setBusy] = useState(false),
+  const [busy, setBusy] = useState(false),
     [info, setInfo] = useState(""),
     [folderCount, setFolderCount] = useState(0);
   const gen = useRef(0);
@@ -25,7 +24,6 @@ export default function ImportModal() {
       setToken("");
       setPicked(new Set());
       setFolderCount(0);
-      setSecret(false);
       setBusy(false);
       setInfo("");
     };
@@ -67,12 +65,10 @@ export default function ImportModal() {
     });
   const exportNow = () =>
     task(async (current) => {
-      const include = secret;
-      setSecret(false);
-      const r = await window.portico.profiles.export(include);
+      const r = await window.portico.profiles.export();
       if (current() && r.ok) {
-        setInfo(`Exported to ${r.path}`);
-        pushLog(`Exported sessions ${include ? "with" : "without"} credentials`);
+        setInfo(isRu ? `Настройки подключений сохранены: ${r.path}` : `Exported to ${r.path}`);
+        pushLog(trUi("Exported session settings without credentials"));
       }
     });
   return (
@@ -86,12 +82,8 @@ export default function ImportModal() {
             <button disabled={busy || !profileReady} onClick={() => preview("json")}>{trUi("Import Portico JSON…")}</button>
             <button disabled={busy || !profileReady} onClick={exportNow}>{trUi("Export sessions JSON…")}</button>
           </div>
-          <label className="modal-row">
-            <input type="checkbox" checked={secret} onChange={(e) => setSecret(e.target.checked)} />{trUi("Include passwords in this export only")}</label>
-          <div className="editor-note">
-            {secret
-              ? trUi("The file will contain readable passwords. A native confirmation is required.")
-              : trUi("Passwords and key passphrases are omitted by default.")}
+          <div className="editor-note" id="export-metadata-note">
+            {trUi("Only connection settings are exported. Passwords and key passphrases are never included.")}
           </div>
           {info && <div className="editor-note">{info}</div>}
           {!!rows.length && (

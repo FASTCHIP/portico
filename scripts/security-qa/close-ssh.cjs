@@ -1,1 +1,30 @@
-const {app,BrowserWindow}=require('electron'),fs=require('fs'),path=require('path'),assert=require('node:assert/strict');const {profile}=require('./env.cjs');let armed=false;const fail=e=>{console.error('CLOSE_FAIL',e.stack||e);app.exit(1)};process.on('uncaughtException',fail);require(process.argv[2]?path.resolve(process.argv[2]):'../../dist-electron/main.js');setTimeout(()=>fail(Error('timeout')),15000).unref();app.on('will-quit',()=>{if(!armed)process.exitCode=2;else console.log('CLOSE_PASS: window quit with connected SSH')});app.whenReady().then(async()=>{const peer=await require('./fixture.cjs').start();assert.equal(peer.HOST,'127.0.0.1');fs.writeFileSync(path.join(profile,'known_hosts.json'),JSON.stringify(peer.pins));const win=BrowserWindow.getAllWindows()[0],j=e=>win.webContents.executeJavaScript(e);for(let n=0;n<120&&!await j('!!document.querySelector("#topbar-import")').catch(()=>false);n++)await new Promise(r=>setTimeout(r,50));const cfg={host:peer.HOST,port:peer.targetPort,username:'fixture',password:peer.password,auth:'password'};await j(`window.portico.profiles.save(${JSON.stringify({id:'qa',name:'QA',protocol:'ssh',cfg})})`);const r=await j('window.portico.ssh.connect("qa-open","qa")');assert(r.ok,r.error);armed=true;console.log('CONNECTED');win.close()}).catch(fail);
+'use strict';
+// Close the real window with SSH still connected. A premature graceful exit is not a pass.
+const {app,BrowserWindow}=require('electron'),fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
+const {profile,output}=require('./env.cjs');
+const target=path.resolve(process.env.PORTICO_QA_APP_MAIN || path.join(__dirname,'../../dist-electron/main.js'));
+let connected=false,closed=false;
+const fail=err=>{console.error('CLOSE_FAIL',err.message);app.exit(1);};
+process.on('uncaughtException',fail);process.on('unhandledRejection',fail);
+const timer=setTimeout(()=>fail(Error('timeout waiting for SSH window close')),18000);timer.unref();
+app.on('will-quit',()=>{
+  if(!connected || !closed){process.exitCode=2;return;}
+  fs.writeFileSync(path.join(output,'close-ssh.json'),JSON.stringify({completed:true,connected,closed,main:target}),{flag:'wx'});
+  console.log('CLOSE_PASS: window quit with connected SSH');
+});
+require(target);
+const pause=ms=>new Promise(r=>setTimeout(r,ms));
+app.whenReady().then(async()=>{
+  const peer=await require('./fixture.cjs').start();assert.equal(peer.HOST,'127.0.0.1');
+  fs.writeFileSync(path.join(profile,'known_hosts.json'),JSON.stringify(peer.pins));
+  let win;
+  for(let i=0;i<160;i++){
+    win=BrowserWindow.getAllWindows()[0];if(win && await win.webContents.executeJavaScript('!!document.querySelector("#topbar-import")').catch(()=>false))break;
+    win=null;await pause(50);
+  }
+  assert(win,'no Portico window with initialized renderer');const j=expr=>win.webContents.executeJavaScript(expr);
+  const cfg={host:peer.HOST,port:peer.targetPort,username:'fixture',password:peer.password,auth:'password'};
+  await j(`window.portico.profiles.save(${JSON.stringify({id:'qa',name:'QA',protocol:'ssh',cfg})})`);
+  const r=await j('window.portico.ssh.connect("qa-open","qa")');assert(r.ok,'fixture SSH connection failed');
+  connected=true;win.once('closed',()=>{closed=true;});win.close();
+}).catch(fail);

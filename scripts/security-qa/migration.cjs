@@ -3,37 +3,25 @@
 const { app, BrowserWindow } = require("electron"),
   fs = require("node:fs"),
   path = require("node:path"),
-  os = require("node:os"),
   assert = require("node:assert/strict");
+const box=require('./isolation.cjs').bindElectron(app);
 const args = process.argv,
-  root = path.resolve(args[args.indexOf("--qa-profile") + 1]),
+  root = box.base,
   part = args[args.indexOf("--qa-phase") + 1],
   appRoot = path.resolve(args[args.indexOf("--qa-app") + 1]);
-const allowed =
-  process.platform === "win32"
-    ? path.join(os.homedir(), "AppData/Local/hermes/cache/scratch")
-    : process.env.TMPDIR || os.tmpdir();
-if (
-  path.dirname(root) !== path.resolve(allowed) ||
-  !/^portico-migrate-[\w-]+$/.test(path.basename(root)) ||
-  !["seed", "verify"].includes(part)
-)
-  throw Error("Refuse non-QA profile");
-const profile = path.join(root, "profile"),
+if (!args.includes('--qa-app') || !['seed','verify'].includes(part)) throw Error('Invalid QA phase/app');
+const profile = box.profile,
   renderer = path.join(root, "dist"),
   html = path.join(renderer, "index.html");
 if (part === "seed") {
-  assert(!fs.existsSync(profile));
-  fs.mkdirSync(profile);
+  assert(!fs.existsSync(path.join(root,'seeded.json')) && !fs.existsSync(renderer));
   fs.mkdirSync(renderer);
   fs.writeFileSync(html, "<!doctype html><title>Disposable upgrade test</title>");
 } else {
   assert(fs.existsSync(path.join(root, "seeded.json")));
   fs.cpSync(path.join(appRoot, "dist"), renderer, { recursive: true });
 }
-app.setPath("userData", profile);
-app.setPath("sessionData", profile);
-app.setPath("temp", root);
+
 const literal = "enc2:literal-test-value";
 const timer = setTimeout(() => {
   console.error("MIGRATION_WATCHDOG");

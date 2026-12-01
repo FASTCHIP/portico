@@ -7,10 +7,7 @@ const { test } = require("node:test"),
   Module = require("node:module"),
   { buildSync } = require("esbuild");
 const root = path.resolve(__dirname, "../.."),
-  scratch =
-    process.platform === "win32"
-      ? path.join(os.homedir(), "AppData/Local/hermes/cache/scratch")
-      : os.tmpdir();
+  scratch = process.env.TMPDIR || os.tmpdir();
 fs.mkdirSync(scratch, { recursive: true });
 const base = fs.mkdtempSync(path.join(scratch, "portico-state-"));
 function compile(file) {
@@ -100,6 +97,31 @@ function boot(db, values = new Map(), gate = Promise.resolve()) {
   };
   return { st: store().useStore, values, events };
 }
+test('RDP remember rejects a changed bookmark or a smart-card PIN, without committing a secret', async () => {
+  const f=file(),db=new Profiles(f,cipher());await db.init(noLegacy);
+  const rdp={id:'rdp-test',name:'RDP',protocol:'rdp',cfg:{host:'127.0.0.1',port:3389,username:'fixture',auth:'password'}};
+  await db.save(rdp);const stamp=db.rdpLoginStamp(rdp.id);assert.match(stamp,/^[0-9a-f]{64}$/);
+  await db.save({...rdp,cfg:{...rdp.cfg,port:3390}});
+  const b=Buffer.from('fixture-unused');try {
+    await assert.rejects(db.rememberRdpLogin(rdp.id,stamp,b,'Untouched',()=>true));
+    assert.equal(db.snapshot().sessions[0].cfg.hasPassword,false);assert.equal(db.accountList().length,0);
+    await db.save({...rdp,cfg:{...rdp.cfg,rdpCardLogin:true}});assert.equal(db.rdpLoginStamp(rdp.id),undefined);
+    await assert.rejects(db.rememberRdpLogin(rdp.id,stamp,b,'Untouched',()=>true));
+    assert.equal(db.snapshot().sessions[0].cfg.hasPassword,false);assert.equal(db.accountList().length,0);
+  } finally {b.fill(0)}
+});
+test('RDP remember canceled while sealing changes neither session nor account book', async () => {
+  const f=file(),enc=cipher(),db=new Profiles(f,enc);await db.init(noLegacy);
+  const id='rdp-cancel';await db.save({id,name:'Cancel',protocol:'rdp',cfg:{host:'127.0.0.1',port:3389,username:'fixture',auth:'password'}});
+  const before=fs.readFileSync(f),original=enc.seal.bind(enc);let notify,release,live=true;
+  const entered=new Promise(r=>notify=r),gate=new Promise(r=>release=r);
+  enc.seal=async(value)=>{notify();await gate;return original(value)};
+  const b=Buffer.from('fixture-unused');try {
+    const job=db.run(()=>db.rememberRdpLogin(id,db.rdpLoginStamp(id),b,'Canceled',()=>live));
+    await entered;live=false;release();await assert.rejects(job);
+    assert.deepEqual(fs.readFileSync(f),before);assert.equal(db.snapshot().sessions[0].cfg.hasPassword,false);assert.equal(db.accountList().length,0);
+  } finally {b.fill(0);release()}
+});
 test("early Save is queued after migration: old and new survive actual file reopen", async () => {
   const f = file(),
     enc = cipher(),
@@ -126,6 +148,45 @@ test("early Save is queued after migration: old and new survive actual file reop
     (await new Profiles(f, enc).init(noLegacy)).sessions.map((s) => s.id),
     ["added"],
   );
+});
+test("metadata export and snapshot never open the vault or expose unrecognized stored fields", async () => {
+  const f = file(), enc = cipher(), db = new Profiles(f, enc);
+  await db.init(noLegacy);
+  const profile = draft("sample", "target-fixture");
+  profile.cfg.passphrase = "key-fixture";
+  profile.cfg.jump = { ...draft("jump", "jump-fixture").cfg, passphrase: "jump-key-fixture" };
+  await db.save(profile);
+  await db.newAccount("QA account", "fixture", "account-fixture");
+  await db.setSudoCredential("sample", "sudo-fixture");
+  await db.saveMacro("QA macro", "macro-fixture");
+  const stored = JSON.parse(fs.readFileSync(f));
+  Object.assign(stored.rows[0].meta, { unexpected: "unrecognized-fixture" });
+  Object.assign(stored.rows[0].meta.cfg, { password: "plaintext-fixture", extra: "unrecognized-fixture" });
+  stored.rows[0].meta.cfg.jump.passphrase = "nested-fixture";
+  fs.writeFileSync(f, JSON.stringify(stored));
+  const prior = fs.readFileSync(f);
+  let opens = 0;
+  const reopened = new Profiles(f, { ...enc, open() { opens++; throw Error("OS vault unavailable"); } });
+  const view = await reopened.init(noLegacy);
+  assert.deepEqual(fs.readFileSync(f), prior); // just viewing never rewrites the user's store
+  assert.equal(view.sessions[0].cfg.hasPassword, true);
+  assert.equal(view.sessions[0].cfg.jump.hasPassphrase, true);
+  const forbidden = /target-fixture|key-fixture|jump-fixture|account-fixture|sudo-fixture|macro-fixture|plaintext-fixture|nested-fixture|unrecognized-fixture|fixture-box-/;
+  assert.doesNotMatch(JSON.stringify(view), forbidden);
+  const clean = await reopened.exportData();
+  assert.doesNotMatch(JSON.stringify(clean), forbidden);
+  assert.deepEqual(Object.keys(clean).sort(), ["folders", "format", "sessions"]);
+  assert.deepEqual(clean.sessions, [{ id: "sample", name: "sample", protocol: "ssh", cfg: {
+    host: "127.0.0.1", port: 22, username: "fixture", auth: "password", jump: {
+      host: "127.0.0.1", port: 22, username: "fixture", auth: "password" } } }]);
+  assert.deepEqual(await reopened.exportData(true), clean); // untyped caller cannot activate a secret mode
+  assert.equal(opens, 0);
+  const restore = new Profiles(file(), cipher()); await restore.init(noLegacy);
+  const restored = await restore.importRows(clean.sessions, clean.folders);
+  assert.equal(restored.sessions[0].cfg.hasPassword, false);
+  assert.equal(restored.sessions[0].cfg.jump.hasPassphrase, false);
+  const usable = new Profiles(f, enc); await usable.init(noLegacy);
+  assert.equal((await usable.forConnection("sample", "ssh")).password, "target-fixture");
 });
 test("failed save leaves editor open and does not change disk or start a connection", async () => {
   const f = file(),

@@ -30,6 +30,8 @@ export default function App() {
   // Global hotkeys
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+          // Native modal windows own focus and keyboard actions; do not open a second editor underneath.
+          if (document.querySelector('dialog[open].pc-dialog')) return;
           const st = useStore.getState();
           // Tab cycling must be handled before the general Ctrl+Shift branch,
           // otherwise Ctrl+Shift+Tab never reaches it.

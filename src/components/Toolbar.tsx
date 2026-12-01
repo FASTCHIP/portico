@@ -35,9 +35,9 @@ export default function Toolbar() {
     <div className="topbar">
       <div className="menubar">
         <button className="menu-item" onClick={() => setSidebarPage("sessions")}>{trUi("Sessions")}</button>
-        <button className="menu-item" onClick={() => openEditor()}>{trUi("New session")}</button>
+        <button className="menu-item" id="new-session" onClick={() => openEditor()}>{trUi("New session")}</button>
         <button className="menu-item" onClick={toggleSidebar}>{trUi("View sidebar")}</button>
-        <button className="menu-item" onClick={() => useStore.getState().toggleTheme()}>{trUi("Theme")}</button>
+        <button className="menu-item" id="theme-toggle" onClick={() => useStore.getState().toggleTheme()}>{trUi("Theme")}</button>
         <button className="menu-item" onClick={() => setSidebarPage("tools")}>{trUi("Tools")}</button>
         <button className="menu-item" onClick={() => setSidebarPage("macros")}>{trUi("Macros")}</button>
         <button id="topbar-log" className="menu-item" onClick={() => setSidebarPage("log")}>{trUi("Log")}</button>

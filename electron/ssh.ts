@@ -1,5 +1,6 @@
 import { Client, type ClientChannel, type ConnectConfig } from "ssh2";
 import { StringDecoder } from "string_decoder";
+import { channelOpen, watchChannel } from "./sftpChannel";
 import { createHash, randomUUID } from "crypto";
 import { pipeline } from "node:stream/promises";
 import { isSafeRemoteSegment, requireFileName } from "./security/validate";
@@ -27,6 +28,7 @@ interface Session {
   jumpClient?: Client;
   stream?: ClientChannel;
   sftp?: import("ssh2").SFTPWrapper;
+  sftpPending?:Promise<import("ssh2").SFTPWrapper>;
   out: StringDecoder;
   err: StringDecoder;
   released: boolean;
@@ -350,12 +352,15 @@ export function sshDisconnectAll() {
 export async function getSftp(id: string): Promise<import("ssh2").SFTPWrapper> {
   const s = sessions.get(id);
   if (!s) throw new Error("SSH session not connected");
-  if (s.sftp) return s.sftp;
-  const wrapper = await new Promise<import("ssh2").SFTPWrapper>((resolve, reject) =>
-    s.client.sftp((err, sftp) => (err ? reject(err) : resolve(sftp))),
-  );
-  s.sftp = wrapper;
-  return wrapper;
+  if (s.sftp && channelOpen(s.sftp)) return s.sftp;
+  if(s.sftpPending)return s.sftpPending;
+  const pending=new Promise<import('ssh2').SFTPWrapper>((resolve,reject)=>s.client.sftp((err,wrapper)=>err?reject(err):resolve(wrapper))).then(wrapper=>{
+    watchChannel(wrapper,()=>{if(s.sftp===wrapper)s.sftp=undefined});
+    if(s.released||sessions.get(id)!==s||!channelOpen(wrapper)){if(channelOpen(wrapper))wrapper.end();throw Error('SSH session not connected')}
+    s.sftp=wrapper;return wrapper;
+  });
+  s.sftpPending=pending;
+  try{return await pending}finally{if(s.sftpPending===pending)s.sftpPending=undefined}
 }
 
 export interface SftpEntry {

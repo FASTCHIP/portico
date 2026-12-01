@@ -209,7 +209,7 @@ export class Profiles {
     return { meta, secrets };
   }
   private view(row: Row) {
-    const m = structuredClone(row.meta);
+    const m = metadata(row.meta);
     for (const side of ["target", "jump"] as const) {
       const t = side === "jump" ? m.cfg.jump : m.cfg;
       if (!t) continue;
@@ -237,13 +237,16 @@ export class Profiles {
         throw Error("Unrecognized profile store; original file kept");
       const ids = new Set<string>();
       for (const r of list(db.rows)) {
-        metadata(r.meta);
+        r.meta = metadata(r.meta);
         if (ids.has(r.meta.id) || !r.secrets?.target || !r.secrets?.jump)
           throw Error("Invalid stored profile");
         ids.add(r.meta.id);
       }
-      list(db.folders);
-      list(db.macros);
+      db.folders = list(db.folders).map(folder);
+      for (const macro of list(db.macros)) { idOf(macro.id); text(macro.name, "macro name", 1024); }
+      for (const account of list(db.accounts ?? [])) {
+        idOf(account.id); text(account.name, "account name", 160); requireUserName(account.username);
+      }
       this.db = db;
     }
     if (!this.db) {
@@ -272,13 +275,29 @@ export class Profiles {
   private accountName(raw:unknown, entries:Account[]){const name=text(raw,'account name',160).trim();if(!name||entries.some(a=>a.name.toLowerCase()===name.toLowerCase()))throw Error('Название пусто или уже занято');return name;}
   async newAccount(raw:unknown,user:unknown,pw:unknown){const db=this.current(),entries=db.accounts??[];const name=this.accountName(raw,entries),username=requireUserName(user),secret=text(pw,'password',65536);if(!username.trim()||!secret)throw Error('Введите логин и пароль');this.commit({...db,accounts:[...entries,{id:randomUUID(),name,username,box:await this.cipher.seal(secret)}]});return this.accountList();}
   async editAccount(id:unknown,raw:unknown,user:unknown,pw:unknown){const db=this.current(),all=db.accounts??[],old=all.find(a=>a.id===idOf(id));if(!old)throw Error('Запись не найдена');const name=this.accountName(raw,all.filter(a=>a!==old)),username=requireUserName(user),secret=text(pw,'password',65536);if(!username.trim()||(!secret&&username!==old.username))throw Error('При изменении логина введите пароль');const box=secret?await this.cipher.seal(secret):old.box;this.commit({...db,accounts:all.map(a=>a===old?{...a,name,username,box}:a)});return this.accountList();}
-  promoteAccount(id:unknown,raw:unknown){const db=this.current(),all=db.accounts??[],row=db.rows.find(r=>r.meta.id===idOf(id));if(!row||!['ssh','rdp'].includes(row.meta.protocol)||row.meta.cfg.auth!=='password'||!row.secrets.target.password)throw Error('Нет сохранённого пароля SSH');const name=this.accountName(raw,all);this.commit({...db,accounts:[...all,{id:randomUUID(),name,username:row.meta.cfg.username,box:structuredClone(row.secrets.target.password)}]});return this.accountList();}
+  promoteAccount(id:unknown,raw:unknown){const db=this.current(),all=db.accounts??[],row=db.rows.find(r=>r.meta.id===idOf(id));if(!row||!['ssh','rdp'].includes(row.meta.protocol)||row.meta.cfg.auth!=='password'||!row.secrets.target.password)throw Error('В подключении нет сохранённого пароля');const name=this.accountName(raw,all);this.commit({...db,accounts:[...all,{id:randomUUID(),name,username:row.meta.cfg.username,box:structuredClone(row.secrets.target.password)}]});return this.accountList();}
   removeAccount(id:unknown){const db=this.current();this.commit({...db,accounts:(db.accounts??[]).filter(a=>a.id!==idOf(id))});return this.accountList();}
+  // Main-only ticket for storing a one-time password after the real RDP client reports successful sign-in.
+  rdpLoginStamp(id: unknown) {
+    const row = this.current().rows.find(r => r.meta.id === idOf(id));
+    if (!row || row.meta.protocol !== 'rdp' || row.meta.cfg.rdpCardLogin || !row.meta.cfg.username.trim()) return;
+    return createHash('sha256').update(JSON.stringify(row)).digest('hex');
+  }
+  async rememberRdpLogin(id: unknown, stamp: string, secret: Buffer, alias: string | undefined, stillLive: () => boolean) {
+    if (!stamp || !stillLive() || this.rdpLoginStamp(id) !== stamp || !secret.length || secret.length > 262144)
+      throw Error('Подключение изменилось или уже закрыто. Пароль не сохранён.');
+    const db = this.current(), old = db.rows.find(r => r.meta.id === id)!, entries = db.accounts ?? [];
+    const name = alias === undefined ? undefined : this.accountName(alias, entries);
+    const box = await this.cipher.seal(secret.toString('utf8'));
+    if (!stillLive() || this.rdpLoginStamp(id) !== stamp) throw Error('Подключение изменилось или уже закрыто. Пароль не сохранён.');
+    this.commit({...db, rows: db.rows.map(r => r !== old ? r : {...r, secrets: {...r.secrets, target: {...r.secrets.target, password: box}}}),
+      accounts: name === undefined ? db.accounts : [...entries,{id:randomUUID(),name,username:old.meta.cfg.username,box:structuredClone(box)}]});
+  }
   async save(v: any) {
     const db = this.current(),
       old = db.rows.find((r) => r.meta.id === v.id);
     const entries=db.accounts??[];
-    if((v.accountPick || v.accountCreate) && (!['ssh','rdp'].includes(v.protocol)||v.cfg?.auth!=='password'||(v.accountPick&&v.accountCreate)))throw Error('Выберите SSH с паролем');
+    if((v.accountPick || v.accountCreate) && (!['ssh','rdp'].includes(v.protocol)||v.cfg?.auth!=='password'||(v.accountPick&&v.accountCreate)))throw Error('Выберите подключение SSH или RDP с паролем');
     const picked=v.accountPick?entries.find(a=>a.id===idOf(v.accountPick)):undefined;
     if(v.accountPick&&(!picked||picked.username!==v.cfg.username))throw Error('Учетная запись изменилась');
     const row=await this.row(picked?{...v,cfg:{...v.cfg,password:''}}:v,old);
@@ -344,8 +363,8 @@ export class Profiles {
     this.commit({ ...db, rows, folders: next.extraFolders });
     return { ...this.snapshot(), keys };
   }
-  private async resolve(row: Row, all = false) {
-    const m = structuredClone(row.meta);
+  private async resolve(row: Row) {
+    const m = metadata(row.meta);
     for (const side of ["target", "jump"] as const) {
       const t = side === "jump" ? m.cfg.jump : m.cfg;
       if (!t) continue;
@@ -357,7 +376,7 @@ export class Profiles {
               : t.auth === "password" && k === "password"
             : (m.protocol === "rdp" || (m.protocol === "telnet" && m.cfg.autoLogin)) && k === "password";
         const box = row.secrets[side][k];
-        if (box && (all || needed)) t[k] = await this.cipher.open(box);
+        if (box && needed) t[k] = await this.cipher.open(box);
       }
     }
     return m;
@@ -367,12 +386,13 @@ export class Profiles {
     if (!row || row.meta.protocol !== protocol) throw Error("Unknown profile or wrong protocol");
     return (await this.resolve(row)).cfg;
   }
-  async exportData(secrets: boolean) {
+  // Metadata only, even when the OS vault is unavailable. No secret-mode overload.
+  exportData() {
     const db = this.current();
     return {
       format: "portico-sessions-v1",
-      folders: db.folders,
-      sessions: await Promise.all(db.rows.map((r) => (secrets ? this.resolve(r, true) : r.meta))),
+      folders: db.folders.map(folder),
+      sessions: db.rows.map((r) => metadata(r.meta)),
     };
   }
   previewImport(rows: any[]) {

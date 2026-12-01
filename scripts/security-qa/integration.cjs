@@ -64,16 +64,14 @@ dialog.showSaveDialog = async () =>
   destination ? { canceled: false, filePath: destination } : { canceled: true };
 dialog.showMessageBoxSync = () => 1;
 let uploadFile,
-  exportConfirm = false,
   replaceConfirm = false;
-dialog.showMessageBox = async (_w, o) => ({
-  response: o.title === "Export readable credentials" && exportConfirm ? 1 : replaceConfirm ? 1 : 0,
-});
+dialog.showMessageBox = async () => ({response: replaceConfirm ? 1 : 0});
 dialog.showOpenDialog = async (_w, o) => ({
   canceled: false,
   filePaths: [o.properties.includes("openDirectory") ? dir : uploadFile],
 });
-require("../../dist-electron/main.js");
+// Optional release QA: env.cjs has already selected an isolated profile. No hook in production main.
+require(process.env.PORTICO_QA_APP_MAIN ? path.resolve(process.env.PORTICO_QA_APP_MAIN) : "../../dist-electron/main.js");
 app.whenReady().then(async () => {
   try {
     assert.equal(path.resolve(app.getPath("userData")), path.resolve(profile));
@@ -145,6 +143,7 @@ app.whenReady().then(async () => {
     const lp = path.join(dir, "welcome.txt");
     const d1 = await call("sftp.download", "qa-direct", "/", "welcome.txt");
     const d2 = await call("sftp.download", "qa-direct", "/", "welcome.txt");
+    for(const d of [d1,d2]) {assert(!d.error,d.error);assert(typeof d.path==='string' && path.dirname(d.path)===dir,'download must reach the chosen fixture directory');}
     const a = fs.readFileSync(d1.path),
       b = fs.readFileSync(d2.path);
     check(
@@ -318,13 +317,11 @@ app.whenReady().then(async () => {
         !JSON.stringify(exp).includes(peer.password) &&
         exp.sessions.every((s) => !("password" in s.cfg)),
     );
-    await act('.import-modal input[type="checkbox"]');
+    assert(await run('!!document.querySelector("#export-metadata-note")'));
     await btnText("Cancel");
     await act('#topbar-import');
     await until(() => run('!!document.querySelector(".import-modal")'), "reopen");
-    result.observations.export_option_still_checked = await run(
-      `document.querySelector('.import-modal input[type="checkbox"]').checked`,
-    );
+    result.observations.export_option_visible = await run(`!!document.querySelector('.import-modal input[type="checkbox"]')`);
     result.observations.json_restore_present = await run(
       `[...document.querySelectorAll('.import-modal button')].some(b=>/import.*json|restore/i.test(b.textContent))`,
     );
@@ -344,7 +341,7 @@ app.whenReady().then(async () => {
     await until(() => run('!!document.querySelector(".form-grid")'), "new editor");
     await fill('.form-grid input[type="password"]', "ordinary sample");
     await run(
-      `(()=>{const s=document.querySelector('.form-grid select');Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(s,'telnet');s.dispatchEvent(new Event('change',{bubbles:true}));})()`,
+      `document.getElementById('protocol-telnet').click()`,
     );
     result.observations.ssh_to_telnet_carries_entered_text = await run(
       `document.querySelector('.form-grid input[type="password"]')?.value==='ordinary sample'`,
@@ -375,25 +372,23 @@ app.whenReady().then(async () => {
       !cancelOutcome.ok && result.observations.close_during_jump.new_target_shells === 0,
     );
     check(
-      "Export consent resets and own JSON import is available",
-      !result.observations.export_option_still_checked && result.observations.json_restore_present,
+      "No plaintext export control; own JSON import available",
+      !result.observations.export_option_visible && result.observations.json_restore_present,
     );
     check(
       "Switching SSH to Telnet clears the secret; auto-login is opt-in",
       !result.observations.ssh_to_telnet_carries_entered_text,
     );
-    // Export including secrets requires a separate native confirmation for this exact destination.
-    destination = path.join(dir, "test-secret-export.json");
-    const denied = await call("profiles.export", true);
-    check("Refused plaintext export writes nothing", denied.canceled && !fs.existsSync(destination));
-    exportConfirm = true;
-    await call("profiles.export", true);
-    exportConfirm = false;
+    destination = path.join(dir, "test-metadata-export.json");
+    // The bridge must reject old secret flags, even if the test approves all dialogs.
+    replaceConfirm = true;
+    const denied = await call("profiles.export", true).then(() => false, () => true);
+    replaceConfirm = false;
+    check("Legacy secret flag cannot create a file through preload", denied && !fs.existsSync(destination));
+    const exported = await call("profiles.export");
     const content = JSON.parse(fs.readFileSync(destination));
-    check(
-      "Confirmed export writes only the user-selected file",
-      content.sessions.find((s) => s.id === "direct").cfg.password === peer.password,
-    );
+    check("Export writes metadata only to the selected file", exported.ok && exported.path === destination &&
+      content.sessions.some(s => s.id === "direct") && !JSON.stringify(content).includes(peer.password));
     uploadFile = destination;
     const preview = await call("profiles.preview", "json");
     check(
@@ -408,7 +403,8 @@ app.whenReady().then(async () => {
     );
     check(
       "Portico JSON restores a deleted profile without duplicating the others",
-      restore.added === 1 && restore.sessions.length === content.sessions.length,
+      restore.added === 1 && restore.sessions.length === content.sessions.length &&
+        !restore.sessions.find(s=>s.name === "direct").cfg.hasPassword,
     );
     fs.rmSync(destination);
     // Only real terminal output, not command echo, may satisfy this check.
@@ -424,8 +420,11 @@ app.whenReady().then(async () => {
     );
     await call("pty.write", "qa-pty", "exit" + String.fromCharCode(13));
     await exit;
+    // Restored JSON correctly has no secret. Seed a synthetic stored password again for the independent MFA test.
+    const restoredDirect = restore.sessions.find(s=>s.name==='direct');
+    await call('profiles.save',{...restoredDirect,cfg:{...restoredDirect.cfg,password:peer.password}});
     peer.gate.challenge = true;
-    const mfa = call("ssh.connect", "qa-mfa", restore.sessions.find((s) => s.name === "direct").id);
+    const mfa = call("ssh.connect", "qa-mfa", restoredDirect.id);
     await until(
       () => run(`!!document.querySelector('[aria-label="SSH authentication"]')`),
       "keyboard-interactive user prompt",

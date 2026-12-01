@@ -6,6 +6,7 @@ import * as os from "os";
 import { spawn } from "child_process";
 import * as pty from "node-pty";
 import * as sshEngine from "./ssh";
+import { SshMetricWatch } from "./sshMetrics";
 import * as telnetEngine from "./telnet";
 import * as tunnelEngine from "./tunnels";
 import { handle, on, setTrustedWebContents } from "./security/ipcGuard";
@@ -38,6 +39,9 @@ function sendToWindow(channel:string,...args:unknown[]) {
   if(contents.isDestroyed() || contents.isCrashed()) return;
   contents.send(channel,...args);
 }
+
+const sshMetrics = new SshMetricWatch(sshEngine.getSshClient,sshEngine.getSftp,(id,token,event)=>sendToWindow('ssh:metric-event',id,token,event));
+const metricKey=(v:unknown,max:number)=>typeof v==='string'&&v.length>0&&v.length<=max&&/^[a-zA-Z0-9_-]+$/.test(v);
 
 // ---- PTY registry ----
 const ptys = new Map<string, pty.IPty>();
@@ -103,6 +107,7 @@ function createWindow() {
     return choice === 0;
   });
   const teardown = () => {
+    sshMetrics.stop();
     stopRdp();
     revokeAgent();
     for (const p of ptys.values()) {
@@ -119,7 +124,7 @@ function createWindow() {
   };
   win.webContents.on("render-process-gone", teardown);
   win.webContents.on("did-start-navigation", (_e, _url, _inPlace, mainFrame) => {
-    if (mainFrame) revokeAgent();
+    if (mainFrame) {sshMetrics.stop();revokeAgent();}
   });
   win.on("closed", () => {
     win = null;
@@ -202,6 +207,9 @@ else
 
     // ---- SSH engine ----
     sshEngine.setSender(sendToWindow);
+    sshEngine.onSessionClosed(id=>sshMetrics.stop(id));
+    on('ssh:metric-watch',(_e,id,token)=>{if(metricKey(id,160)&&metricKey(token,64))sshMetrics.start(id,token)});
+    on('ssh:metric-unwatch',(_e,id,token)=>{if(metricKey(id,160)&&metricKey(token,64))sshMetrics.stop(id,token)});
     handle("ssh:connect", async (_e, id: string, profileId: string) => {
       const key = requireString(id, "pane", 160);
       const attempt = Symbol();

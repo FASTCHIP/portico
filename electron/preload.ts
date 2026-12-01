@@ -18,7 +18,9 @@ const api = {
     preview: (source: "putty" | "json" | "moba") => ipcRenderer.invoke("profiles:preview", source),
     import: (token: string, indices: number[]) => ipcRenderer.invoke("profiles:import", token, indices),
     discardPreview: () => ipcRenderer.send("profiles:discardPreview"),
-    export: (includeSecrets: boolean) => ipcRenderer.invoke("profiles:export", includeSecrets),
+    export: (...args: []) => args.length
+      ? Promise.reject(new Error("Экспорт секретов не поддерживается"))
+      : ipcRenderer.invoke("profiles:export"),
     saveMacro: (name: string, data: string) => ipcRenderer.invoke("macro:save", name, data),
     deleteMacro: (id: string) => ipcRenderer.invoke("macro:delete", id),
     playMacro: (id: string, pane: string) => ipcRenderer.invoke("macro:play", id, pane),
@@ -58,6 +60,9 @@ const api = {
   appInfo: () => ipcRenderer.invoke("app:info"),
   saveText: (text: string, defaultName: string) => ipcRenderer.invoke("app:saveText", text, defaultName),
   ssh: {
+    watchMetrics:(id:string,token:string)=>ipcRenderer.send('ssh:metric-watch',id,token),
+    unwatchMetrics:(id:string,token:string)=>ipcRenderer.send('ssh:metric-unwatch',id,token),
+    onMetrics:(cb:(id:string,token:string,v:import('../shared/sshMetrics').SshMetricEvent)=>void)=>{const h=(_:unknown,id:string,token:string,v:import('../shared/sshMetrics').SshMetricEvent)=>cb(id,token,v);ipcRenderer.on('ssh:metric-event',h);return ()=>{ipcRenderer.removeListener('ssh:metric-event',h)}},
     connect: (id: string, profileId: string) => ipcRenderer.invoke("ssh:connect", id, profileId),
     write: (id: string, data: string) => ipcRenderer.send("ssh:write", id, data),
     resize: (id: string, cols: number, rows: number) => ipcRenderer.send("ssh:resize", id, cols, rows),
@@ -84,8 +89,8 @@ const api = {
       };
     },
   },
-  rdp: {hostMetrics:(id:string)=>ipcRenderer.invoke('rdp:metrics',id),
-    start:(id:string,profile:string,pw:string)=>ipcRenderer.invoke('rdp:start',id,profile,pw), stop:(id:string)=>ipcRenderer.invoke('rdp:stop',id),input:(id:string,t:number,a:number,b:number)=>ipcRenderer.invoke('rdp:input',id,t,a,b),listen:(cb:(id:string,t:string,data:any)=>void)=>{const h=(_:unknown,id:string,t:string,data:any)=>cb(id,t,data);ipcRenderer.on('rdp:event',h);return ()=>{ipcRenderer.removeListener('rdp:event',h)}},
+  rdp: {hostMetrics:(id:string,lang?:'ru'|'en'):Promise<import('../shared/rdpMetrics').MetricsResult>=>ipcRenderer.invoke('rdp:metrics',id,lang),
+    start:(id:string,profile:string,pw:string,remember?:{scope:'session'}|{scope:'book';name:string},destination?:{host:string;port:number;username:string;card:boolean})=>ipcRenderer.invoke('rdp:start',id,profile,pw,remember,destination), stop:(id:string)=>ipcRenderer.invoke('rdp:stop',id),input:(id:string,t:number,a:number,b:number)=>ipcRenderer.invoke('rdp:input',id,t,a,b),listen:(cb:(id:string,t:string,data:any)=>void)=>{const h=(_:unknown,id:string,t:string,data:any)=>cb(id,t,data);ipcRenderer.on('rdp:event',h);return ()=>{ipcRenderer.removeListener('rdp:event',h)}},
   },
   telnet: {
     connect: (id: string, profileId: string) => ipcRenderer.invoke("telnet:connect", id, profileId),

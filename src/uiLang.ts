@@ -145,7 +145,7 @@ Next (Enter)|Далее (Enter)
 No events yet|Событий пока нет
 Open an SSH session first|Сначала откройте SSH-подключение
 Parent directory|Родительская папка
-Passwords and key passphrases are omitted by default.|По умолчанию пароли и пароли ключей не экспортируются.
+Only connection settings are exported. Passwords and key passphrases are never included.|Экспортируются только настройки подключений. Пароли и парольные фразы ключей не включаются.
 Play in the focused pane only|Воспроизвести только в активной панели
 Previous (Shift+Enter)|Назад (Shift+Enter)
 Refresh|Обновить
@@ -158,7 +158,7 @@ Separate credential removed.|Отдельный пароль удалён.
 Session actions|Действия с подключением
 Settings|Настройки
 Sidebar|Боковая панель
-The file will contain readable passwords. A native confirmation is required.|В файле будут открытые пароли. Потребуется отдельное подтверждение.
+Exported session settings without credentials|Настройки подключений экспортированы без паролей
 Toggle light/dark theme|Сменить тему
 Tunneling|Туннели
 Upload file here|Загрузить файл сюда
@@ -171,7 +171,6 @@ X server|Сервер X11
 hostname or IP|Имя сервера или IP
 🌙 Switch to dark theme|🌙 Тёмная тема
 ☀ Switch to light theme|☀ Светлая тема
-Include passwords in this export only|Включить пароли только в этот экспорт
 Saved SSH password profile|Сохранённый SSH-профиль с паролем
 Sudo policy|Правила sudo
 Access duration|Срок доступа
